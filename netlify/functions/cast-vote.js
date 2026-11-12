@@ -1,21 +1,24 @@
 const { MongoClient } = require('mongodb');
 
-// O cache da conexão evita abrir um novo pool no MongoDB a cada voto
 let cachedDb = null;
 
 async function connectToDatabase(uri) {
   if (cachedDb) return cachedDb;
   
   const client = await MongoClient.connect(uri);
-  // Substitua 'nutrivota' pelo nome real do seu banco de dados no Atlas
+  // Garanta que 'nutrivota' seja o nome do seu banco de dados no MongoDB Atlas
   cachedDb = client.db('nutrivota'); 
   return cachedDb;
 }
 
 exports.handler = async (event, context) => {
-  // 1. Verificação de Segurança (Netlify Identity)
-  const { user } = context.clientContext;
+  // 1. Apenas aceita requisições POST
+  if (event.httpMethod !== "POST") {
+    return { statusCode: 405, body: "Método não permitido" };
+  }
 
+  // 2. Verificação de Segurança (Netlify Identity)
+  const { user } = context.clientContext;
   if (!user) {
     return {
       statusCode: 401,
@@ -23,25 +26,32 @@ exports.handler = async (event, context) => {
     };
   }
 
-  const userEmail = user.email;
-
   try {
-    if (event.httpMethod !== "POST") {
-      return { statusCode: 405, body: "Método não permitido" };
+    const { day, optionId, studentClass } = JSON.parse(event.body);
+
+    if (!day || !optionId) {
+      return {
+        statusCode: 400,
+        body: JSON.stringify({ error: "Dados incompletos (dia e opção são obrigatórios)." }),
+      };
     }
 
-    const { date, meal, itemTitle, voteType } = JSON.parse(event.body);
+    const userEmail = user.email;
+    const userName = user.user_metadata?.full_name || userEmail.split('@')[0];
 
-    // 2. Conexão com o Banco de Dados
+    // 3. Conexão ao Banco de Dados
     const db = await connectToDatabase(process.env.MONGODB_URI);
     const votesCollection = db.collection('votes');
 
-    // 3. Regra de Negócio: Atualiza se já existir (upsert), insere se for novo.
-    // Isso garante que um aluno não consiga votar duas vezes na mesma comida do mesmo dia.
-    const filter = { userEmail, date, meal, itemTitle };
+    // 4. Regra de Negócio (Upsert): 1 voto por aluno por dia da semana
+    const filter = { userEmail, day };
     const update = { 
       $set: { 
-        voteType, 
+        userName,
+        userEmail,
+        studentClass: studentClass || user.user_metadata?.student_class || 'Não informada',
+        day,
+        optionId,
         updatedAt: new Date() 
       } 
     };
@@ -51,11 +61,12 @@ exports.handler = async (event, context) => {
 
     return {
       statusCode: 200,
-      body: JSON.stringify({ message: "Voto computado e salvo com sucesso!" }),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "Voto computado e salvo no MongoDB com sucesso!" }),
     };
 
   } catch (error) {
-    console.error("Erro no banco de dados:", error);
+    console.error("Erro no servidor/banco de dados:", error);
     return {
       statusCode: 500,
       body: JSON.stringify({ error: "Erro interno no servidor ao salvar o voto." }),
